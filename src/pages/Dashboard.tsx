@@ -268,7 +268,7 @@ function SiteComparisonBar({ stats, sym }: { stats: SiteStat[]; sym: string }) {
 }
 
 // ─── Site Card (per-site view) ────────────────────────────────────────────────
-function SiteStatCard({ stat, color, index }: { stat: SiteStat; color: string; index: number }) {
+function SiteStatCard({ stat, color, index, sym }: { stat: SiteStat; color: string; index: number; sym: string }) {
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
@@ -807,7 +807,7 @@ export function Dashboard() {
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {siteStats.map((s, i) => (
-                <SiteStatCard key={s.site.id} stat={s} color={SITE_COLORS[i % SITE_COLORS.length]} index={i} />
+                <SiteStatCard key={s.site.id} stat={s} color={SITE_COLORS[i % SITE_COLORS.length]} index={i} sym={sym} />
               ))}
             </div>
             <motion.div
