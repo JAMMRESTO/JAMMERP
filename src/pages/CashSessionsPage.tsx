@@ -10,6 +10,7 @@ import { supabase } from '../lib/supabase';
 import { useTenant } from '../context/TenantContext';
 import { useSettings } from '../context/SettingsContext';
 import type { CashSession, PaymentMethod } from '../types/database';
+import { fetchSessionSummary } from '../lib/sessionSummary';
 
 function fmt(n: number, sym: string) {
   return `${n.toLocaleString('fr-FR')} ${sym}`;
@@ -275,6 +276,20 @@ export function CashSessionsPage() {
     const query = supabase.from('cash_sessions').select('*').eq('site_id', siteId).order('opened_at', { ascending: false }).limit(100);
     const { data } = await query;
     const list = (data ?? []) as CashSession[];
+    const open = list.find(session => session.status === 'open');
+    if (open && siteId) {
+      const summary = await fetchSessionSummary(siteId, {
+        id: open.id,
+        opened_at: open.opened_at,
+        closed_at: null,
+      });
+      open.total_sales = summary.total_sales;
+      open.sales_count = summary.sales_count;
+      open.total_cash = summary.by_method.cash;
+      open.total_wave = summary.by_method.wave;
+      open.total_orange_money = summary.by_method.orange_money;
+      open.total_card = summary.by_method.card;
+    }
     setSessions(list);
 
     const stats: Record<string, CancelStat> = {};

@@ -46,22 +46,46 @@ export function emptySessionSummary(): SessionSummary {
 type SaleRow = { id: string; total: number; cashier_id: string | null };
 
 async function loadPaidSales(siteId: string, session: SessionWindow): Promise<SaleRow[]> {
+  // Query by time window to catch all sales in the session period,
+  // including those whose cash_session_id is null (race condition during
+  // session creation). Also fetch sales explicitly stamped with the
+  // session ID in case their paid_at falls slightly outside the window.
+  const closedAt = session.closed_at ?? new Date().toISOString();
+
   if (session.id) {
-    const { data } = await supabase
-      .from('sales')
-      .select('id, total, cashier_id')
-      .eq('site_id', siteId)
-      .eq('status', 'paid')
-      .eq('cash_session_id', session.id);
-    if (data && data.length > 0) return data as SaleRow[];
+    const [{ data: byTime }, { data: bySession }] = await Promise.all([
+      supabase
+        .from('sales')
+        .select('id, total, cashier_id')
+        .eq('site_id', siteId)
+        .eq('status', 'paid')
+        .gte('paid_at', session.opened_at)
+        .lte('paid_at', closedAt),
+      supabase
+        .from('sales')
+        .select('id, total, cashier_id')
+        .eq('site_id', siteId)
+        .eq('status', 'paid')
+        .eq('cash_session_id', session.id),
+    ]);
+
+    const seen = new Set<string>();
+    const merged: SaleRow[] = [];
+    for (const row of [...(byTime ?? []), ...(bySession ?? [])]) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      merged.push(row as SaleRow);
+    }
+    return merged;
   }
+
   const { data } = await supabase
     .from('sales')
     .select('id, total, cashier_id')
     .eq('site_id', siteId)
     .eq('status', 'paid')
     .gte('paid_at', session.opened_at)
-    .lte('paid_at', session.closed_at ?? new Date().toISOString());
+    .lte('paid_at', closedAt);
   return (data ?? []) as SaleRow[];
 }
 

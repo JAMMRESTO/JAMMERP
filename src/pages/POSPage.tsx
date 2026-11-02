@@ -133,6 +133,21 @@ function POSInner({ onMenuToggle }: { onMenuToggle: () => void }) {
       if (created) {
         setActiveSessionId(created.id);
         setSessionOpenedAt(created.opened_at);
+        return;
+      }
+
+      // Another screen may have created the open session first.
+      const { data: concurrent } = await supabase
+        .from('cash_sessions')
+        .select('id, opened_at')
+        .eq('site_id', siteId)
+        .eq('status', 'open')
+        .order('opened_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (concurrent) {
+        setActiveSessionId(concurrent.id);
+        setSessionOpenedAt(concurrent.opened_at);
       }
     }
     ensureOpenSession();

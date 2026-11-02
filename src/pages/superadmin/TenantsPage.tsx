@@ -12,6 +12,16 @@ import { supabase } from '../../lib/supabase';
 import { useToast } from '../../components/ui/Toast';
 import type { Tenant, Site, TenantStatus } from '../../types/database';
 
+async function insertSiteWithSettings(site: { tenant_id: string; name: string; slug: string; address?: string | null }): Promise<string | null> {
+  const { data, error } = await supabase.from('sites').insert(site).select('id').single();
+  if (error) return error.message;
+  const { error: settingsErr } = await supabase.from('settings').upsert(
+    { site_id: data.id, key: 'restaurant_name', value: site.name, updated_at: new Date().toISOString() },
+    { onConflict: 'site_id,key' }
+  );
+  return settingsErr?.message ?? null;
+}
+
 interface TenantWithSites extends Tenant {
   sites: Site[];
   owner_email?: string;
@@ -112,7 +122,8 @@ function ApproveModal({
     // Create default site if none exists
     if (tenant.sites.length === 0) {
       const slug = tenant.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-      await supabase.from('sites').insert({ tenant_id: tenant.id, name: tenant.name, slug: slug || 'principal' });
+      const siteErr = await insertSiteWithSettings({ tenant_id: tenant.id, name: tenant.name, slug: slug || 'principal' });
+      if (siteErr) toast('error', siteErr);
     }
 
     // Seed default roles for this tenant
@@ -573,9 +584,9 @@ function AddSiteModal({
   async function handleCreate() {
     if (!name.trim() || !slug.trim()) { toast('error', 'Nom et identifiant requis'); return; }
     setSaving(true);
-    const { error } = await supabase.from('sites').insert({ tenant_id: tenantId, name, slug, address });
+    const error = await insertSiteWithSettings({ tenant_id: tenantId, name, slug, address });
     setSaving(false);
-    if (error) { toast('error', error.message); return; }
+    if (error) { toast('error', error); return; }
     toast('success', 'Site créé');
     onCreated();
   }
