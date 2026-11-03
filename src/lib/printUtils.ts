@@ -265,7 +265,7 @@ export interface SaleReceiptData {
     flavors?: { name: string }[] | null;
     menu_drink?: string | null;
   }[];
-  payments: { method: string; amount: number }[];
+  payments: { method: string; amount: number; change: number }[];
   subtotal: number;
   taxAmount: number;
   discountAmount: number;
@@ -348,6 +348,9 @@ export function buildSaleReceiptBody(
   const paymentsHtml = [
     `<div class="section-title">MODE DE RÈGLEMENT</div>`,
     ...data.payments.map(p => row(`${paymentMethodReceiptLabels[p.method] ?? p.method} :`, fmt(p.amount))),
+    ...(data.payments.reduce((sum, p) => sum + p.change, 0) > 0
+      ? [row('Monnaie rendue :', fmt(data.payments.reduce((sum, p) => sum + p.change, 0)))]
+      : []),
     `<hr class="sep">`,
   ].join('\n');
 

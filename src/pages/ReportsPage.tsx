@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 import { supabase } from '../lib/supabase';
 import { useTenant } from '../context/TenantContext';
+import { useAuth } from '../context/AuthContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatItemDisplayName } from '../lib/variantLabel';
 
@@ -309,20 +310,30 @@ interface SaleRow {
   created_at: string;
 }
 
+interface PaymentRow {
+  method: string;
+  amount: number;
+  change_given: number;
+  sale: { cashier_id: string | null };
+}
+
 interface SaleItemRow {
   product_name: string;
   variant_label: string | null;
   quantity: number;
   subtotal: number;
-  sale: { created_at: string; status: string; site_id: string | null } | null;
+  sale: { created_at: string; status: string; site_id: string | null; cashier_id: string | null } | null;
   product: { category_id: string | null; category: { name: string } | null } | null;
 }
 
 function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string; settings: PrintReportSettings }) {
   const { currentSite } = useTenant();
+  const { currentUser } = useAuth();
   const siteId = currentSite?.id ?? null;
-  const [sales, setSales] = useState<SaleRow[]>([]);
-  const [saleItems, setSaleItems] = useState<SaleItemRow[]>([]);
+  const [allSales, setAllSales] = useState<SaleRow[]>([]);
+  const [allSaleItems, setAllSaleItems] = useState<SaleItemRow[]>([]);
+  const [allPayments, setAllPayments] = useState<PaymentRow[]>([]);
+  const [mineOnly, setMineOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [hideEmptyDays, setHideEmptyDays] = useState(false);
@@ -331,9 +342,23 @@ function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string
   const [expandedCat, setExpandedCat] = useState<string | null>(null);
   const printRef = useRef<HTMLDivElement>(null);
 
+  const cashierFilterId = mineOnly ? (currentUser?.id ?? null) : null;
+  const sales = useMemo(
+    () => allSales.filter(s => !cashierFilterId || s.cashier_id === cashierFilterId),
+    [allSales, cashierFilterId],
+  );
+  const saleItems = useMemo(
+    () => allSaleItems.filter(i => !cashierFilterId || i.sale?.cashier_id === cashierFilterId),
+    [allSaleItems, cashierFilterId],
+  );
+  const payments = useMemo(
+    () => allPayments.filter(p => !cashierFilterId || p.sale.cashier_id === cashierFilterId),
+    [allPayments, cashierFilterId],
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
-    const [salesRes, itemsRes] = await Promise.all([
+    const [salesRes, itemsRes, paymentsRes] = await Promise.all([
       supabase
         .from('sales')
         .select('*')
@@ -345,7 +370,14 @@ function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string
         .limit(5000),
       supabase
         .from('sale_items')
-        .select('product_name, variant_label, quantity, subtotal, sale:sales!inner(created_at, status, site_id), product:products!left(category_id, category:categories!left(name))')
+        .select('product_name, variant_label, quantity, subtotal, sale:sales!inner(created_at, status, site_id, cashier_id), product:products!left(category_id, category:categories!left(name))')
+        .eq('sale.site_id', siteId)
+        .gte('sale.created_at', range.from + 'T00:00:00')
+        .lte('sale.created_at', range.to + 'T23:59:59')
+        .eq('sale.status', 'paid'),
+      supabase
+        .from('payments')
+        .select('method, amount, change_given, sale:sales!inner(created_at, status, site_id, cashier_id)')
         .eq('sale.site_id', siteId)
         .gte('sale.created_at', range.from + 'T00:00:00')
         .lte('sale.created_at', range.to + 'T23:59:59')
@@ -354,8 +386,12 @@ function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string
     if (itemsRes.error) {
       console.error('[SalesReport] sale_items query error:', itemsRes.error);
     }
-    setSales((salesRes.data ?? []) as SaleRow[]);
-    setSaleItems((itemsRes.data ?? []) as SaleItemRow[]);
+    if (paymentsRes.error) {
+      console.error('[SalesReport] payments query error:', paymentsRes.error);
+    }
+    setAllSales((salesRes.data ?? []) as SaleRow[]);
+    setAllSaleItems((itemsRes.data ?? []) as unknown as SaleItemRow[]);
+    setAllPayments((paymentsRes.data ?? []) as unknown as PaymentRow[]);
     setSelectedDay(null);
     setLoading(false);
   }, [range, siteId]);
@@ -367,6 +403,11 @@ function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string
   const totalDiscount = sales.reduce((s, r) => s + r.discount_amount, 0);
   const totalTax = sales.reduce((s, r) => s + r.tax_amount, 0);
   const avgTicket = sales.length > 0 ? totalRevenue / sales.length : 0;
+  const paymentByMethod = payments.reduce<Record<string, number>>((acc, p) => {
+    acc[p.method] = (acc[p.method] ?? 0) + Number(p.amount);
+    return acc;
+  }, {});
+  const totalChange = payments.reduce((s, p) => s + Number(p.change_given), 0);
 
   // ── Daily totals ─────────────────────────────────────────────
   interface DayTotal {
@@ -591,6 +632,18 @@ function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string
       </table>
     ` : '';
 
+    const paymentsBlock = payments.length > 0 ? `
+      <h3 style="margin-top:14px;">Répartition par moyen de paiement</h3>
+      <table>
+        <thead><tr><th>Moyen</th><th class="text-right">Montant encaissé</th></tr></thead>
+        <tbody>${(['cash', 'wave', 'orange_money', 'card'] as const).map(m => `<tr><td>${esc(PAYMENT_LABELS[m])}</td><td class="text-right">${fmtAmount(paymentByMethod[m] ?? 0)}</td></tr>`).join('')}</tbody>
+        <tfoot>
+          <tr class="total-row"><td>Total encaissé</td><td class="text-right">${fmtAmount(Object.values(paymentByMethod).reduce((s, v) => s + v, 0))}</td></tr>
+          ${totalChange > 0 ? `<tr><td>Monnaie rendue</td><td class="text-right">${fmtAmount(totalChange)}</td></tr>` : ''}
+        </tfoot>
+      </table>
+    ` : '';
+
     const html = `<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -603,9 +656,10 @@ function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string
 <body>
   ${docHeader}
   <h2>Rapport des ventes</h2>
-  <p class="subtitle">${esc(rangeLabel)} — édité le ${esc(dateStr)}</p>
+  <p class="subtitle">${esc(rangeLabel)} — édité le ${esc(dateStr)}${cashierFilterId && currentUser ? ` — Caissier : ${esc(currentUser.name)}` : ''}</p>
   <hr class="sep">
   ${kpisHtml}
+  ${paymentsBlock}
   ${dailyTable}
   ${summaryTable}
   ${detailBlock}
@@ -628,6 +682,25 @@ function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string
           <StatCard label="Remises totales" value={`${Math.round(totalDiscount).toLocaleString('fr-FR')}`} sub={sym} color="text-amber-400" />
         </div>
       </div>
+
+      {payments.length > 0 && (
+        <div className="glass-card rounded-2xl border border-white/8 p-4">
+          <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+            <h3 className="text-white/60 text-xs font-semibold">Répartition par moyen de paiement</h3>
+            {totalChange > 0 && (
+              <span className="text-emerald-400 text-xs font-medium">Monnaie rendue : {totalChange.toLocaleString('fr-FR')} {sym}</span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(['cash', 'wave', 'orange_money', 'card'] as const).map(m => (
+              <div key={m} className="bg-white/5 rounded-xl px-3 py-2.5">
+                <p className="text-white/40 text-[11px]">{PAYMENT_LABELS[m]}</p>
+                <p className="text-white font-semibold text-sm tabular-nums">{(paymentByMethod[m] ?? 0).toLocaleString('fr-FR')} {sym}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2 justify-end items-center">
         <div className="flex gap-1 bg-white/5 p-0.5 rounded-xl border border-white/10">
@@ -658,6 +731,15 @@ function SalesReport({ range, sym, settings }: { range: PeriodRange; sym: string
             className="w-3.5 h-3.5 accent-blue-500"
           />
           Masquer les jours sans vente
+        </label>
+        <label className="flex items-center gap-1.5 text-white/50 text-xs cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={mineOnly}
+            onChange={e => setMineOnly(e.target.checked)}
+            className="w-3.5 h-3.5 accent-blue-500"
+          />
+          Mes ventes uniquement
         </label>
         <button onClick={handleExport} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white/60 hover:text-white text-xs transition-all">
           <Download size={12} /> Exporter CSV

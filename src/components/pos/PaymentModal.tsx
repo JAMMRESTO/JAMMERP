@@ -9,8 +9,9 @@ import { usePOS } from '../../context/POSContext';
 import { useSettings } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import { printDeferredReceipt, type EscposDeferredReceiptData } from '../../lib/escpos';
+import { settlePayments, type PaymentLine, type SettledPayment } from '../../lib/paymentSplit';
 import { useToast } from '../ui/Toast';
-import type { PaymentMethod } from '../../types/database';
+import type { Sale, SaleItem, PaymentMethod } from '../../types/database';
 
 const methods: { id: PaymentMethod; label: string; icon: LucideIcon; color: string }[] = [
   { id: 'cash', label: 'Espèces', icon: Banknote, color: '#10B981' },
@@ -19,16 +20,11 @@ const methods: { id: PaymentMethod; label: string; icon: LucideIcon; color: stri
   { id: 'card', label: 'Carte', icon: CreditCard, color: '#8B5CF6' },
 ];
 
-interface PaymentEntry {
-  method: PaymentMethod;
-  amount: number;
-  reference: string;
-}
-
+const methodLabel = (id: PaymentMethod) => methods.find(m => m.id === id)?.label ?? id;
 
 interface PaymentModalProps {
   onClose: () => void;
-  onSuccess: (result: { sale: import('../../types/database').Sale; items: import('../../types/database').SaleItem[]; payments: { method: import('../../types/database').PaymentMethod; amount: number; reference?: string }[] }) => void;
+  onSuccess: (result: { sale: Sale; items: SaleItem[]; payments: SettledPayment[] }) => void;
   onDeferred: () => void;
 }
 
@@ -41,25 +37,44 @@ export function PaymentModal({ onClose, onSuccess, onDeferred }: PaymentModalPro
 
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>('cash');
   const [splitMode, setSplitMode] = useState(false);
-  const [payments, setPayments] = useState<PaymentEntry[]>([]);
+  const [lines, setLines] = useState<PaymentLine[]>([]);
   const [cashInput, setCashInput] = useState('');
   const [reference, setReference] = useState('');
+  const [entryMethod, setEntryMethod] = useState<PaymentMethod>('wave');
+  const [entryAmount, setEntryAmount] = useState('');
+  const [entryReference, setEntryReference] = useState('');
   const [loading, setLoading] = useState(false);
 
   const cashAmount = parseFloat(cashInput) || 0;
-  const change = cashAmount - total;
-  const paidSoFar = payments.reduce((s, p) => s + p.amount, 0);
-  const remaining = total - paidSoFar;
+  const singleLines: PaymentLine[] = [{
+    method: selectedMethod,
+    tendered: selectedMethod === 'cash' && cashAmount > 0 ? cashAmount : total,
+    reference: selectedMethod !== 'cash' ? reference : '',
+  }];
+  const settlement = settlePayments(total, splitMode ? lines : singleLines);
+  const { remaining, change, paid } = settlement;
+  const canConfirm = total > 0 && remaining === 0 && settlement.settled.length > 0;
 
-  function addSplitPayment() {
+  const entryValue = parseFloat(entryAmount) || 0;
+  const entryChange = entryMethod === 'cash' && entryValue > remaining ? entryValue - remaining : 0;
+
+  function addLine() {
     if (remaining <= 0) return;
-    const amount = remaining;
-    setPayments(prev => [...prev, { method: selectedMethod, amount, reference }]);
-    setReference('');
+    const tendered = entryValue > 0 ? entryValue : remaining;
+    setLines(prev => [...prev, { method: entryMethod, tendered, reference: entryMethod !== 'cash' ? entryReference : '' }]);
+    setEntryAmount('');
+    setEntryReference('');
   }
 
-  function removeSplitPayment(i: number) {
-    setPayments(prev => prev.filter((_, idx) => idx !== i));
+  function removeLine(i: number) {
+    setLines(prev => prev.filter((_, idx) => idx !== i));
+  }
+
+  function toggleSplit() {
+    setSplitMode(s => !s);
+    setLines([]);
+    setCashInput('');
+    setEntryAmount('');
   }
 
   const quickAmounts = [
@@ -105,23 +120,9 @@ export function PaymentModal({ onClose, onSuccess, onDeferred }: PaymentModalPro
   }
 
   async function handlePay() {
+    if (!canConfirm) return;
     setLoading(true);
-    let paymentsToSubmit: { method: PaymentMethod; amount: number; reference?: string }[];
-
-    if (splitMode) {
-      if (remaining > 0) {
-        setLoading(false);
-        return;
-      }
-      paymentsToSubmit = payments;
-    } else {
-      paymentsToSubmit = [{
-        method: selectedMethod,
-        amount: total,
-        reference: selectedMethod !== 'cash' ? reference : undefined,
-      }];
-    }
-
+    const paymentsToSubmit = settlement.settled;
     const result = await completeSale(paymentsToSubmit);
     setLoading(false);
     if (!result) {
@@ -194,7 +195,7 @@ export function PaymentModal({ onClose, onSuccess, onDeferred }: PaymentModalPro
             <div className="flex items-center justify-between">
               <p className="text-white/60 text-xs sm:text-sm font-medium">Mode de paiement</p>
               <button
-                onClick={() => { setSplitMode(s => !s); setPayments([]); }}
+                onClick={toggleSplit}
                 className={`flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-xs px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl border transition-all
                   ${splitMode ? 'bg-blue-600/20 border-blue-500/30 text-blue-400' : 'bg-white/5 border-white/10 text-white/40 hover:text-white/70'}`}
               >
@@ -205,119 +206,192 @@ export function PaymentModal({ onClose, onSuccess, onDeferred }: PaymentModalPro
               </button>
             </div>
 
-            {/* Payment methods */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
-              {methods.map(m => {
-                const Icon = m.icon;
-                const active = selectedMethod === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    onClick={() => setSelectedMethod(m.id)}
-                    className={`flex flex-col items-center gap-1 sm:gap-1.5 p-2 sm:p-3 rounded-xl sm:rounded-2xl border text-[10px] sm:text-xs font-medium transition-all
-                      ${active
-                        ? 'text-white border-opacity-60 shadow-lg'
-                        : 'bg-white/5 border-white/10 text-white/50 hover:text-white/80 hover:bg-white/8'
-                      }`}
-                    style={active ? {
-                      backgroundColor: m.color + '22',
-                      borderColor: m.color + '60',
-                      boxShadow: `0 4px 14px ${m.color}25`,
-                    } : {}}
-                  >
-                    <Icon size={16} className="sm:hidden" style={active ? { color: m.color } : {}} />
-                    <Icon size={18} className="hidden sm:block" style={active ? { color: m.color } : {}} />
-                    <span>{m.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Reference input for digital methods */}
-            {selectedMethod !== 'cash' && (
-              <input
-                type="text"
-                value={reference}
-                onChange={e => setReference(e.target.value)}
-                placeholder="Référence (optionnel)"
-                className="w-full bg-white/5 border border-white/10 rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 text-white text-xs sm:text-sm placeholder-white/25 focus:outline-none focus:border-blue-500/50 transition-all"
-              />
-            )}
-
-            {/* Cash change calculator */}
-            {selectedMethod === 'cash' && !splitMode && (
-              <div className="space-y-2 sm:space-y-3">
-                <div className="flex gap-1.5 sm:gap-2 flex-wrap">
-                  {quickAmounts.map(amt => (
-                    <button
-                      key={amt}
-                      onClick={() => setCashInput(String(amt))}
-                      className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl border text-[10px] sm:text-xs font-medium transition-all
-                        ${parseFloat(cashInput) === amt
-                          ? 'bg-emerald-600/20 border-emerald-500/30 text-emerald-400'
-                          : 'bg-white/5 border-white/10 text-white/50 hover:text-white/80 hover:bg-white/8'}`}
-                    >
-                      {amt.toLocaleString('fr-FR')} {sym}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex gap-2 items-center">
-                  <input
-                    type="number"
-                    value={cashInput}
-                    onChange={e => setCashInput(e.target.value)}
-                    placeholder="Montant reçu"
-                    className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 text-white text-xs sm:text-sm placeholder-white/25 focus:outline-none focus:border-emerald-500/50 transition-all"
-                  />
-                  {cashAmount >= total && (
-                    <div className="flex-shrink-0 text-right">
-                      <p className="text-white/40 text-[9px] sm:text-[10px]">Monnaie</p>
-                      <p className="text-emerald-400 font-bold text-xs sm:text-sm">{change.toLocaleString('fr-FR')} {sym}</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Split mode payments list */}
-            {splitMode && (
-              <div className="space-y-1.5 sm:space-y-2">
-                <AnimatePresence>
-                  {payments.map((p, i) => (
-                    <motion.div
-                      key={i}
-                      initial={{ opacity: 0, x: -10 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      exit={{ opacity: 0, x: -10 }}
-                      className="flex items-center gap-2 sm:gap-3 p-2 sm:p-3 rounded-xl bg-emerald-500/8 border border-emerald-500/15"
-                    >
-                      <CheckCircle2 size={12} className="sm:hidden text-emerald-400 flex-shrink-0" />
-                      <CheckCircle2 size={14} className="hidden sm:block text-emerald-400 flex-shrink-0" />
-                      <span className="text-white/70 text-xs sm:text-sm flex-1 capitalize">
-                        {methods.find(m => m.id === p.method)?.label} — {p.amount.toLocaleString('fr-FR')} {sym}
-                      </span>
-                      <button onClick={() => removeSplitPayment(i)} className="text-white/30 hover:text-red-400 transition-colors">
-                        <X size={12} className="sm:hidden" />
-                        <X size={13} className="hidden sm:block" />
+            {!splitMode && (
+              <>
+                {/* Payment methods */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
+                  {methods.map(m => {
+                    const Icon = m.icon;
+                    const active = selectedMethod === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        onClick={() => setSelectedMethod(m.id)}
+                        className={`flex flex-col items-center gap-1 sm:gap-1.5 p-2 sm:p-3 rounded-xl sm:rounded-2xl border text-[10px] sm:text-xs font-medium transition-all
+                          ${active
+                            ? 'text-white border-opacity-60 shadow-lg'
+                            : 'bg-white/5 border-white/10 text-white/50 hover:text-white/80 hover:bg-white/8'
+                          }`}
+                        style={active ? {
+                          backgroundColor: m.color + '22',
+                          borderColor: m.color + '60',
+                          boxShadow: `0 4px 14px ${m.color}25`,
+                        } : {}}
+                      >
+                        <Icon size={16} className="sm:hidden" style={active ? { color: m.color } : {}} />
+                        <Icon size={18} className="hidden sm:block" style={active ? { color: m.color } : {}} />
+                        <span>{m.label}</span>
                       </button>
-                    </motion.div>
-                  ))}
+                    );
+                  })}
+                </div>
+
+                {selectedMethod !== 'cash' && (
+                  <input
+                    type="text"
+                    value={reference}
+                    onChange={e => setReference(e.target.value)}
+                    placeholder="Référence (optionnel)"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 text-white text-xs sm:text-sm placeholder-white/25 focus:outline-none focus:border-blue-500/50 transition-all"
+                  />
+                )}
+
+                {selectedMethod === 'cash' && (
+                  <div className="space-y-2 sm:space-y-3">
+                    <div className="flex gap-1.5 sm:gap-2 flex-wrap">
+                      {quickAmounts.map(amt => (
+                        <button
+                          key={amt}
+                          onClick={() => setCashInput(String(amt))}
+                          className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl border text-[10px] sm:text-xs font-medium transition-all
+                            ${parseFloat(cashInput) === amt
+                              ? 'bg-emerald-600/20 border-emerald-500/30 text-emerald-400'
+                              : 'bg-white/5 border-white/10 text-white/50 hover:text-white/80 hover:bg-white/8'}`}
+                        >
+                          {amt.toLocaleString('fr-FR')} {sym}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-2 items-center">
+                      <input
+                        type="number"
+                        value={cashInput}
+                        onChange={e => setCashInput(e.target.value)}
+                        placeholder="Montant reçu"
+                        className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 text-white text-xs sm:text-sm placeholder-white/25 focus:outline-none focus:border-emerald-500/50 transition-all"
+                      />
+                      {cashAmount >= total && (
+                        <div className="flex-shrink-0 text-right">
+                          <p className="text-white/40 text-[9px] sm:text-[10px]">Monnaie</p>
+                          <p className="text-emerald-400 font-bold text-xs sm:text-sm">{change.toLocaleString('fr-FR')} {sym}</p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {splitMode && (
+              <div className="space-y-3 sm:space-y-4">
+                {/* Live summary */}
+                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                  <div className="p-2 sm:p-3 rounded-xl bg-white/5 border border-white/10 text-center">
+                    <p className="text-white/40 text-[9px] sm:text-[10px]">Total</p>
+                    <p className="text-white font-bold text-xs sm:text-sm tabular-nums">{total.toLocaleString('fr-FR')}</p>
+                  </div>
+                  <div className="p-2 sm:p-3 rounded-xl bg-white/5 border border-white/10 text-center">
+                    <p className="text-white/40 text-[9px] sm:text-[10px]">Réparti</p>
+                    <p className="text-emerald-400 font-bold text-xs sm:text-sm tabular-nums">{paid.toLocaleString('fr-FR')}</p>
+                  </div>
+                  <div className={`p-2 sm:p-3 rounded-xl border text-center ${remaining > 0 ? 'bg-amber-500/8 border-amber-500/20' : 'bg-emerald-500/8 border-emerald-500/20'}`}>
+                    <p className="text-white/40 text-[9px] sm:text-[10px]">{remaining > 0 ? 'Reste à répartir' : 'Complet'}</p>
+                    <p className={`font-bold text-xs sm:text-sm tabular-nums ${remaining > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>{remaining.toLocaleString('fr-FR')}</p>
+                  </div>
+                </div>
+
+                {change > 0 && (
+                  <div className="flex items-center justify-between p-2 sm:p-3 rounded-xl bg-emerald-500/8 border border-emerald-500/15">
+                    <span className="text-white/60 text-xs sm:text-sm">Monnaie à rendre</span>
+                    <span className="text-emerald-400 font-bold text-xs sm:text-sm">{change.toLocaleString('fr-FR')} {sym}</span>
+                  </div>
+                )}
+
+                {/* Added lines */}
+                <AnimatePresence initial={false}>
+                  {lines.map((line, i) => {
+                    const settled = settlement.settled[i];
+                    return (
+                      <motion.div
+                        key={i}
+                        initial={{ opacity: 0, x: -10 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0, x: -10 }}
+                        className="flex items-center gap-2 sm:gap-3 p-2 sm:p-3 rounded-xl bg-emerald-500/8 border border-emerald-500/15"
+                      >
+                        <CheckCircle2 size={14} className="text-emerald-400 flex-shrink-0" />
+                        <div className="flex-1 min-w-0">
+                          <p className="text-white/80 text-xs sm:text-sm">
+                            {methodLabel(line.method)} — {settled ? settled.amount.toLocaleString('fr-FR') : 0} {sym}
+                          </p>
+                          {line.method === 'cash' && settled && settled.change > 0 && (
+                            <p className="text-white/40 text-[10px] sm:text-xs">
+                              Reçu {line.tendered.toLocaleString('fr-FR')} · rendu {settled.change.toLocaleString('fr-FR')} {sym}
+                            </p>
+                          )}
+                        </div>
+                        <button onClick={() => removeLine(i)} className="text-white/30 hover:text-red-400 transition-colors" aria-label="Retirer ce règlement">
+                          <X size={12} className="sm:hidden" />
+                          <X size={13} className="hidden sm:block" />
+                        </button>
+                      </motion.div>
+                    );
+                  })}
                 </AnimatePresence>
 
+                {/* Entry form */}
                 {remaining > 0 && (
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 p-2 sm:p-3 rounded-xl bg-white/5 border border-white/10">
-                      <span className="text-white/50 text-[10px] sm:text-xs">
-                        Restant: <strong className="text-white">{remaining.toLocaleString('fr-FR')} {sym}</strong>
-                      </span>
+                  <div className="space-y-2 sm:space-y-3 p-3 sm:p-4 rounded-xl sm:rounded-2xl bg-white/[0.03] border border-white/10">
+                    <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+                      {methods.map(m => {
+                        const active = entryMethod === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            onClick={() => setEntryMethod(m.id)}
+                            className={`py-1.5 sm:py-2 rounded-lg sm:rounded-xl border text-[10px] sm:text-xs font-medium transition-all
+                              ${active ? 'text-white' : 'bg-white/5 border-white/10 text-white/50 hover:text-white/80'}`}
+                            style={active ? { backgroundColor: m.color + '22', borderColor: m.color + '60' } : {}}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
                     </div>
+                    <div className="flex gap-2 items-center">
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        value={entryAmount}
+                        onChange={e => setEntryAmount(e.target.value)}
+                        placeholder={`Montant (${remaining.toLocaleString('fr-FR')})`}
+                        className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded-xl px-3 py-2 sm:py-2.5 text-white text-xs sm:text-sm placeholder-white/25 focus:outline-none focus:border-blue-500/50 transition-all"
+                      />
+                      <button
+                        onClick={() => setEntryAmount(String(remaining))}
+                        className="px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl bg-white/5 border border-white/10 text-white/60 hover:text-white text-[10px] sm:text-xs font-medium transition-all"
+                      >
+                        Reste
+                      </button>
+                    </div>
+                    {entryMethod === 'cash' && entryChange > 0 && (
+                      <p className="text-emerald-400 text-[10px] sm:text-xs">Monnaie à rendre : {entryChange.toLocaleString('fr-FR')} {sym}</p>
+                    )}
+                    {entryMethod !== 'cash' && (
+                      <input
+                        type="text"
+                        value={entryReference}
+                        onChange={e => setEntryReference(e.target.value)}
+                        placeholder="Référence (optionnel)"
+                        className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 sm:py-2.5 text-white text-xs sm:text-sm placeholder-white/25 focus:outline-none focus:border-blue-500/50 transition-all"
+                      />
+                    )}
                     <button
-                      onClick={addSplitPayment}
-                      className="flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[10px] sm:text-xs font-medium transition-all"
+                      onClick={addLine}
+                      className="w-full flex items-center justify-center gap-1.5 py-2 sm:py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-medium transition-all"
                     >
-                      <Plus size={11} className="sm:hidden" />
-                      <Plus size={13} className="hidden sm:block" />
-                      <span className="hidden sm:inline">Ajouter</span>
+                      <Plus size={13} />
+                      Ajouter ce règlement
                     </button>
                   </div>
                 )}
@@ -347,7 +421,7 @@ export function PaymentModal({ onClose, onSuccess, onDeferred }: PaymentModalPro
             {/* Pay button */}
             <motion.button
               onClick={handlePay}
-              disabled={loading || (splitMode && remaining > 0) || (!splitMode && selectedMethod === 'cash' && cashAmount > 0 && cashAmount < total)}
+              disabled={loading || !canConfirm}
               whileHover={{ scale: 1.01 }}
               whileTap={{ scale: 0.98 }}
               className="w-full flex items-center justify-center gap-1.5 sm:gap-2 py-3 sm:py-4 rounded-xl sm:rounded-2xl font-bold text-sm sm:text-base shadow-2xl transition-all

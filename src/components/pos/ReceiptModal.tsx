@@ -58,7 +58,7 @@ export function ReceiptModal({ onClose, onNewSale }: ReceiptModalProps) {
         flavors: i.flavors ?? [],
         menu_drink: (i as any).menu_drink ?? null,
       })),
-      payments: lastPayments.map(p => ({ method: p.method, amount: p.amount })),
+      payments: lastPayments.map(p => ({ method: p.method, amount: p.amount, change: p.change })),
       subtotal,
       taxAmount,
       discountAmount,

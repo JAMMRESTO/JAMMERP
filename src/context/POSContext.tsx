@@ -5,9 +5,10 @@ import { useTenant } from './TenantContext';
 import { useSettings } from './SettingsContext';
 import { useRealtimeTable } from '../lib/useRealtimeTable';
 import type {
-  CartItem, Product, SaleType, Sale, SaleItem, PaymentMethod, Customer, Sauce, SelectedSauce, Flavor, SelectedFlavor,
+  CartItem, Product, SaleType, Sale, SaleItem, Customer, Sauce, SelectedSauce, Flavor, SelectedFlavor,
   ProductComposition, ProductComponent
 } from '../types/database';
+import type { SettledPayment } from '../lib/paymentSplit';
 
 export interface ComponentAvailabilityResult {
   available: boolean;
@@ -51,14 +52,14 @@ interface POSContextType {
   cashSessionId: string | null;
   setCashSessionId: (id: string | null) => void;
   // Checkout
-  completeSale: (payments: { method: PaymentMethod; amount: number; reference?: string }[]) => Promise<{ sale: Sale; items: SaleItem[] } | { error: string; componentName?: string; needed?: number; available?: number } | null>;
+  completeSale: (payments: SettledPayment[]) => Promise<{ sale: Sale; items: SaleItem[] } | { error: string; componentName?: string; needed?: number; available?: number } | null>;
   deferSale: () => Promise<{ sale: Sale; items: SaleItem[] } | null>;
   loadPendingSale: (saleId: string) => Promise<void>;
   cancelSale: (saleId: string, adminId: string, adminName: string, reason: string) => Promise<boolean>;
   isPendingResume: boolean;
   currentSale: Sale | null;
   currentSaleItems: SaleItem[];
-  lastPayments: { method: PaymentMethod; amount: number; reference?: string }[];
+  lastPayments: SettledPayment[];
 }
 
 const POSContext = createContext<POSContextType | null>(null);
@@ -81,7 +82,7 @@ export function POSProvider({ children, taxRate }: { children: ReactNode; taxRat
   const [discountAmount, setDiscountAmount] = useState(0);
   const [currentSale, setCurrentSale] = useState<Sale | null>(null);
   const [currentSaleItems, setCurrentSaleItems] = useState<SaleItem[]>([]);
-  const [lastPayments, setLastPayments] = useState<{ method: PaymentMethod; amount: number; reference?: string }[]>([]);
+  const [lastPayments, setLastPayments] = useState<SettledPayment[]>([]);
   const [isPendingResume, setIsPendingResume] = useState(false);
   const [cashSessionId, setCashSessionId] = useState<string | null>(null);
   const [sauces, setSauces] = useState<Sauce[]>([]);
@@ -357,7 +358,7 @@ export function POSProvider({ children, taxRate }: { children: ReactNode; taxRat
   }, [cart, discountAmount, taxRate]);
 
   const completeSale = useCallback(async (
-    payments: { method: PaymentMethod; amount: number; reference?: string }[]
+    payments: SettledPayment[]
   ): Promise<{ sale: Sale; items: SaleItem[] } | { error: string; componentName?: string; needed?: number; available?: number } | null> => {
     if (cart.length === 0) return null;
 
@@ -471,10 +472,16 @@ export function POSProvider({ children, taxRate }: { children: ReactNode; taxRat
       sale_id: sale.id,
       method: p.method,
       amount: p.amount,
+      amount_tendered: p.tendered,
+      change_given: p.change,
       reference: p.reference ?? '',
     }));
 
-    await supabase.from('payments').insert(paymentsToInsert);
+    const { error: paymentsError } = await supabase.from('payments').insert(paymentsToInsert);
+    if (paymentsError) {
+      await supabase.from('sales').update({ status: 'cancelled' }).eq('id', sale.id);
+      return { error: 'payments_failed' };
+    }
 
     const items = (itemsData ?? []) as SaleItem[];
     setCurrentSale(sale);

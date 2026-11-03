@@ -327,6 +327,8 @@ export interface Payment {
   sale_id: string;
   method: PaymentMethod;
   amount: number;
+  amount_tendered: number | null;
+  change_given: number;
   reference: string;
   created_at: string;
 }

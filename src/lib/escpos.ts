@@ -491,7 +491,7 @@ export interface EscposReceiptData {
     flavors?: { name: string }[] | null;
     menu_drink?: string | null;
   }[];
-  payments: { method: string; amount: number }[];
+  payments: { method: string; amount: number; change: number }[];
   subtotal: number;
   taxAmount: number;
   discountAmount: number;
@@ -599,6 +599,10 @@ export function buildReceiptBytes(
   parts.push(BOLD_ON, line('MODE DE REGLEMENT'), BOLD_OFF);
   for (const p of data.payments) {
     parts.push(strBytes(padLine(`${paymentMethodLabels[p.method] ?? p.method}:`, fmt(p.amount))));
+  }
+  const changeTotal = data.payments.reduce((sum, p) => sum + p.change, 0);
+  if (changeTotal > 0) {
+    parts.push(strBytes(padLine('Monnaie rendue', fmt(changeTotal))));
   }
   parts.push(dashedLine());
 

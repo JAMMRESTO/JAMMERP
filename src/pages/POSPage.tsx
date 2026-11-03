@@ -212,7 +212,7 @@ function POSInner({ onMenuToggle }: { onMenuToggle: () => void }) {
     return list;
   }, [products, selectedCategoryId, search]);
 
-  async function handlePaymentSuccess(result: { sale: { sale_number: string; created_at: string }; items: { quantity: number; product_name: string; unit_price: number; subtotal: number; variant_label?: string | null; sauces?: { name: string; price_supplement?: number }[] | null }[]; payments: { method: string; amount: number }[] }) {
+  async function handlePaymentSuccess(result: { sale: { sale_number: string; created_at: string }; items: { quantity: number; product_name: string; unit_price: number; subtotal: number; variant_label?: string | null; sauces?: { name: string; price_supplement?: number }[] | null }[]; payments: { method: string; amount: number; change: number }[] }) {
     if (paymentSuccessLock.current) return;
     paymentSuccessLock.current = true;
     setTimeout(() => { paymentSuccessLock.current = false; }, 1500);
