@@ -37,9 +37,13 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+  IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' THEN
     RAISE EXCEPTION 'Liste d’articles invalide'
       USING ERRCODE = '22023';
+  END IF;
+
+  IF jsonb_array_length(p_items) = 0 THEN
+    RETURN jsonb_build_object('success', true, 'consumptions', '[]'::jsonb);
   END IF;
 
   DROP TABLE IF EXISTS pg_temp._needed;
@@ -64,7 +68,6 @@ BEGIN
       FROM public.products p
       WHERE p.id = v_product_id
         AND p.site_id = p_site_id
-        AND p.track_stock = true
     ) THEN
       RAISE EXCEPTION 'Produit introuvable ou non autorisé pour ce site'
         USING ERRCODE = '42501';
